@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import * as XLSX from 'xlsx';
-
 import {
   Box,
   Button,
@@ -19,14 +19,18 @@ import {
   Alert,
   Stack,
   Container,
-  TextField
+  TextField,
+  Checkbox
 } from '@mui/material';
-
 import {
   CloudUpload,
   TableChart,
-  Description
+  Description,
+  PlaylistAddCheck,
+  ArrowForward
 } from '@mui/icons-material';
+
+const STORAGE_SELECIONADOS_KEY = 'dsgo_itens_selecionados_v1';
 
 function formatarValorCelula(valor) {
   if (valor === null || valor === undefined) return '';
@@ -40,6 +44,8 @@ function formatarValorCelula(valor) {
 }
 
 export function ExcelViewer() {
+  const navigate = useNavigate();
+
   const [dados, setDados] = useState([]);
   const [colunas, setColunas] = useState([]);
   const [arquivo, setArquivo] = useState('');
@@ -47,6 +53,7 @@ export function ExcelViewer() {
   const [busca, setBusca] = useState('');
   const [pagina, setPagina] = useState(0);
   const [linhasPorPagina, setLinhasPorPagina] = useState(50);
+  const [selecionadosIds, setSelecionadosIds] = useState(() => new Set());
 
   function lerExcel(event) {
     const file = event.target.files?.[0];
@@ -56,6 +63,7 @@ export function ExcelViewer() {
     setErro('');
     setBusca('');
     setPagina(0);
+    setSelecionadosIds(new Set());
 
     const reader = new FileReader();
 
@@ -110,7 +118,7 @@ export function ExcelViewer() {
           );
           if (!temConteudo) continue;
 
-          const registro = {};
+          const registro = { __rowId: i };
           for (let colIdx = 0; colIdx < cabecalho.length; colIdx += 1) {
             const nomeColuna = cabecalho[colIdx];
             registro[nomeColuna] = formatarValorCelula(linha[colIdx]);
@@ -130,7 +138,6 @@ export function ExcelViewer() {
         setDados([]);
         setColunas([]);
       } finally {
-        // Permite reenviar o mesmo ficheiro novamente se necessário
         event.target.value = '';
       }
     };
@@ -158,62 +165,93 @@ export function ExcelViewer() {
     return dadosFiltrados.slice(inicio, inicio + linhasPorPagina);
   }, [dadosFiltrados, pagina, linhasPorPagina]);
 
-  const handleChangePage = (_event, novaPagina) => {
-    setPagina(novaPagina);
-  };
+  const todosFiltradosSelecionados =
+    dadosFiltrados.length > 0 &&
+    dadosFiltrados.every((item) => selecionadosIds.has(item.__rowId));
 
-  const handleChangeRowsPerPage = (event) => {
-    setLinhasPorPagina(parseInt(event.target.value, 10));
-    setPagina(0);
-  };
+  const algunsFiltradosSelecionados =
+    dadosFiltrados.some((item) => selecionadosIds.has(item.__rowId)) &&
+    !todosFiltradosSelecionados;
+
+  function toggleItem(rowId) {
+    setSelecionadosIds((prev) => {
+      const proximo = new Set(prev);
+      if (proximo.has(rowId)) {
+        proximo.delete(rowId);
+      } else {
+        proximo.add(rowId);
+      }
+      return proximo;
+    });
+  }
+
+  // Seleciona ou desmarca todos os registros que correspondem ao filtro atual (ou todos se não houver filtro)
+  function toggleSelecionarFiltrados() {
+    setSelecionadosIds((prev) => {
+      const proximo = new Set(prev);
+      if (todosFiltradosSelecionados) {
+        dadosFiltrados.forEach((item) => proximo.delete(item.__rowId));
+      } else {
+        dadosFiltrados.forEach((item) => proximo.add(item.__rowId));
+      }
+      return proximo;
+    });
+  }
+
+  // Seleciona absolutamente todos os registros carregados na planilha
+  function selecionarTodosRegistros() {
+    setSelecionadosIds(new Set(dados.map((item) => item.__rowId)));
+  }
+
+  function limparSelecao() {
+    setSelecionadosIds(new Set());
+  }
+
+  function irParaSegundaTela() {
+    const itensSelecionados = dados
+      .filter((item) => selecionadosIds.has(item.__rowId))
+      .map(({ __rowId, ...campos }) => ({
+        id: __rowId,
+        dados: campos,
+        quantidade: 1,
+        avariado: false
+      }));
+
+    if (itensSelecionados.length === 0) return;
+
+    try {
+      localStorage.setItem(
+        STORAGE_SELECIONADOS_KEY,
+        JSON.stringify(itensSelecionados)
+      );
+    } catch (err) {
+      console.error('Erro ao salvar selecionados no localStorage:', err);
+    }
+
+    // Ajuste a rota abaixo para corresponder ao seu arquivo Rotas.jsx
+    navigate('/conferencia-itens', {
+      state: { itensSelecionados, colunas }
+    });
+  }
 
   return (
-    <Box
-      sx={{
-        minHeight: '100vh',
-        bgcolor: '#f4f6f9',
-        py: 5
-      }}
-    >
+    <Box sx={{ minHeight: '100vh', bgcolor: '#f4f6f9', py: 5 }}>
       <Container maxWidth="xl">
-        {/* Título */}
-        <Stack
-          direction="row"
-          alignItems="center"
-          spacing={2}
-          sx={{ mb: 4 }}
-        >
-          <Box
-            sx={{
-              bgcolor: '#1565c0',
-              color: 'white',
-              p: 1.5,
-              borderRadius: 3
-            }}
-          >
+        <Stack direction="row" alignItems="center" spacing={2} sx={{ mb: 4 }}>
+          <Box sx={{ bgcolor: '#1565c0', color: 'white', p: 1.5, borderRadius: 3 }}>
             <TableChart fontSize="large" />
           </Box>
-
           <Box>
             <Typography variant="h4" fontWeight={700}>
               Excel Viewer
             </Typography>
-
             <Typography color="text.secondary">
-              Importe e visualize os seus dados Excel com paginação
+              Selecione registros (todos ou filtrados) e envie para conferência
             </Typography>
           </Box>
         </Stack>
 
-        {/* Upload */}
-        <Card
-          elevation={0}
-          sx={{
-            borderRadius: 4,
-            mb: 4,
-            border: '1px solid #e0e5eb'
-          }}
-        >
+        <Card elevation={0} sx={{ borderRadius: 4, mb: 4, border: '1px solid #e0e5eb' }}>
           <CardContent sx={{ p: 4 }}>
             <Stack
               direction={{ xs: 'column', sm: 'row' }}
@@ -225,9 +263,8 @@ export function ExcelViewer() {
                 <Typography variant="h6" fontWeight={600}>
                   Importar planilha
                 </Typography>
-
                 <Typography color="text.secondary">
-                  Selecione um ficheiro .xls ou .xlsx
+                  Selecione um arquivo .xls ou .xlsx
                 </Typography>
               </Box>
 
@@ -235,31 +272,16 @@ export function ExcelViewer() {
                 variant="contained"
                 component="label"
                 startIcon={<CloudUpload />}
-                sx={{
-                  borderRadius: 2,
-                  px: 3,
-                  py: 1.5,
-                  textTransform: 'none',
-                  fontWeight: 600
-                }}
+                sx={{ borderRadius: 2, px: 3, py: 1.5, textTransform: 'none', fontWeight: 600 }}
               >
                 Selecionar Excel
-                <input
-                  hidden
-                  type="file"
-                  accept=".xls,.xlsx"
-                  onChange={lerExcel}
-                />
+                <input hidden type="file" accept=".xls,.xlsx" onChange={lerExcel} />
               </Button>
             </Stack>
 
             {arquivo && (
-              <Alert
-                severity="success"
-                sx={{ mt: 3, borderRadius: 2 }}
-                icon={<Description />}
-              >
-                Ficheiro carregado: <strong>{arquivo}</strong>
+              <Alert severity="success" sx={{ mt: 3, borderRadius: 2 }} icon={<Description />}>
+                Arquivo carregado: <strong>{arquivo}</strong>
               </Alert>
             )}
 
@@ -271,61 +293,8 @@ export function ExcelViewer() {
           </CardContent>
         </Card>
 
-        {/* Resumo */}
         {dados.length > 0 && (
-          <Stack
-            direction={{ xs: 'column', sm: 'row' }}
-            spacing={2}
-            sx={{ mb: 3 }}
-          >
-            <Card
-              elevation={0}
-              sx={{
-                borderRadius: 3,
-                flex: 1,
-                border: '1px solid #e0e5eb'
-              }}
-            >
-              <CardContent>
-                <Typography color="text.secondary">
-                  Total de registos
-                </Typography>
-                <Typography variant="h4" fontWeight={700}>
-                  {dados.length}
-                </Typography>
-              </CardContent>
-            </Card>
-
-            <Card
-              elevation={0}
-              sx={{
-                borderRadius: 3,
-                flex: 1,
-                border: '1px solid #e0e5eb'
-              }}
-            >
-              <CardContent>
-                <Typography color="text.secondary">
-                  Total de colunas
-                </Typography>
-                <Typography variant="h4" fontWeight={700}>
-                  {colunas.length}
-                </Typography>
-              </CardContent>
-            </Card>
-          </Stack>
-        )}
-
-        {/* Tabela com paginação */}
-        {dados.length > 0 && (
-          <Card
-            elevation={0}
-            sx={{
-              borderRadius: 4,
-              border: '1px solid #e0e5eb',
-              overflow: 'hidden'
-            }}
-          >
+          <Card elevation={0} sx={{ borderRadius: 4, border: '1px solid #e0e5eb', overflow: 'hidden' }}>
             <Box
               sx={{
                 p: 3,
@@ -336,14 +305,18 @@ export function ExcelViewer() {
                 gap: 2
               }}
             >
-              <Typography variant="h6" fontWeight={600}>
-                Dados da planilha
-              </Typography>
+              <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap">
+                <Typography variant="h6" fontWeight={600}>
+                  Dados da planilha
+                </Typography>
+                <Chip label={`${selecionadosIds.size} selecionados`} color="secondary" />
+                <Chip label={`${dadosFiltrados.length} exibidos`} color="primary" variant="outlined" />
+              </Stack>
 
-              <Stack direction="row" spacing={2} alignItems="center" flexWrap="wrap">
+              <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap">
                 <TextField
                   size="small"
-                  label="Pesquisar"
+                  label="Pesquisar / Filtrar"
                   variant="outlined"
                   value={busca}
                   onChange={(e) => {
@@ -352,22 +325,54 @@ export function ExcelViewer() {
                   }}
                 />
 
-                <Chip
-                  label={`${dadosFiltrados.length} registos`}
-                  color="primary"
+                <Button
                   variant="outlined"
-                />
+                  size="small"
+                  startIcon={<PlaylistAddCheck />}
+                  onClick={toggleSelecionarFiltrados}
+                >
+                  {todosFiltradosSelecionados ? 'Desmarcar filtrados' : 'Selecionar filtrados'}
+                </Button>
+
+                <Button
+                  variant="outlined"
+                  size="small"
+                  onClick={selecionarTodosRegistros}
+                >
+                  Selecionar todos ({dados.length})
+                </Button>
+
+                {selecionadosIds.size > 0 && (
+                  <Button variant="text" size="small" color="inherit" onClick={limparSelecao}>
+                    Limpar
+                  </Button>
+                )}
+
+                <Button
+                  variant="contained"
+                  color="success"
+                  endIcon={<ArrowForward />}
+                  disabled={selecionadosIds.size === 0}
+                  onClick={irParaSegundaTela}
+                  sx={{ textTransform: 'none', fontWeight: 600 }}
+                >
+                  Enviar ({selecionadosIds.size})
+                </Button>
               </Stack>
             </Box>
 
-            <TableContainer
-              component={Paper}
-              elevation={0}
-              sx={{ maxHeight: 550 }}
-            >
+            <TableContainer component={Paper} elevation={0} sx={{ maxHeight: 550 }}>
               <Table stickyHeader>
                 <TableHead>
                   <TableRow>
+                    <TableCell padding="checkbox" sx={{ bgcolor: '#1565c0', color: 'white' }}>
+                      <Checkbox
+                        checked={todosFiltradosSelecionados}
+                        indeterminate={algunsFiltradosSelecionados}
+                        onChange={toggleSelecionarFiltrados}
+                        sx={{ color: 'white', '&.Mui-checked': { color: 'white' } }}
+                      />
+                    </TableCell>
                     {colunas.map((coluna, index) => (
                       <TableCell
                         key={index}
@@ -385,29 +390,42 @@ export function ExcelViewer() {
                 </TableHead>
 
                 <TableBody>
-                  {dadosPaginados.map((registro, index) => (
-                    <TableRow
-                      key={pagina * linhasPorPagina + index}
-                      hover
-                      sx={{
-                        '&:nth-of-type(even)': {
-                          bgcolor: '#f5f8fc'
-                        }
-                      }}
-                    >
-                      {colunas.map((coluna, colIndex) => (
-                        <TableCell
-                          key={colIndex}
-                          sx={{
-                            whiteSpace: 'nowrap',
-                            borderBottom: '1px solid #e8edf3'
-                          }}
-                        >
-                          {registro[coluna]}
+                  {dadosPaginados.map((registro) => {
+                    const estaSelecionado = selecionadosIds.has(registro.__rowId);
+                    return (
+                      <TableRow
+                        key={registro.__rowId}
+                        hover
+                        selected={estaSelecionado}
+                        onClick={() => toggleItem(registro.__rowId)}
+                        sx={{
+                          cursor: 'pointer',
+                          '&:nth-of-type(even):not(.Mui-selected)': {
+                            bgcolor: '#f5f8fc'
+                          }
+                        }}
+                      >
+                        <TableCell padding="checkbox">
+                          <Checkbox
+                            checked={estaSelecionado}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={() => toggleItem(registro.__rowId)}
+                          />
                         </TableCell>
-                      ))}
-                    </TableRow>
-                  ))}
+                        {colunas.map((coluna, colIndex) => (
+                          <TableCell
+                            key={colIndex}
+                            sx={{
+                              whiteSpace: 'nowrap',
+                              borderBottom: '1px solid #e8edf3'
+                            }}
+                          >
+                            {registro[coluna]}
+                          </TableCell>
+                        ))}
+                      </TableRow>
+                    );
+                  })}
                 </TableBody>
               </Table>
             </TableContainer>
@@ -416,9 +434,12 @@ export function ExcelViewer() {
               component="div"
               count={dadosFiltrados.length}
               page={pagina}
-              onPageChange={handleChangePage}
+              onPageChange={(_e, novaPagina) => setPagina(novaPagina)}
               rowsPerPage={linhasPorPagina}
-              onRowsPerPageChange={handleChangeRowsPerPage}
+              onRowsPerPageChange={(e) => {
+                setLinhasPorPagina(parseInt(e.target.value, 10));
+                setPagina(0);
+              }}
               rowsPerPageOptions={[25, 50, 100]}
               labelRowsPerPage="Linhas por página:"
             />

@@ -8,7 +8,7 @@ export function Navbar() {
         <li><Link className={estilo.link} to="/">Home</Link></li>
         <li><Link className={estilo.link} to="/carregar">Cadastrar Itens</Link></li>
         <li><Link className={estilo.link} to="#">Iniciar Inventário</Link></li>
-        <li><Link className={estilo.link} to="#">Histórico</Link></li>
+        <li><Link className={estilo.link} to="/dashboard">Relatório</Link></li>
       </ul>
     </nav>
   );
