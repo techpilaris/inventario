@@ -1,0 +1,15 @@
+import estilo from './Navbar.module.css';
+import { Link } from 'react-router-dom';
+
+export function Navbar() {
+  return (
+    <nav className={estilo.nav}>
+      <ul className={estilo.lista}>
+        <li><Link className={estilo.link} to="/">Home</Link></li>
+        <li><Link className={estilo.link} to="/carregar">Cadastrar Itens</Link></li>
+        <li><Link className={estilo.link} to="#">Iniciar Inventário</Link></li>
+        <li><Link className={estilo.link} to="#">Histórico</Link></li>
+      </ul>
+    </nav>
+  );
+}

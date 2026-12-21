@@ -1,0 +1,10 @@
+header{
+   background-color: #e8e9ec;
+  padding: 0 20px;
+  color: black;
+  height: 100px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
