@@ -18,7 +18,8 @@ import {
   TableHead,
   TableRow,
   Paper,
-  Alert
+  Alert,
+  Divider
 } from '@mui/material';
 import {
   Inventory2,
@@ -27,47 +28,56 @@ import {
   Assessment,
   BarChart,
   PieChart,
-  ArrowForward
+  History,
+  ArrowForward,
+  PlaylistAddCheck
 } from '@mui/icons-material';
 
+const STORAGE_BASE_PRODUTOS_KEY = 'dsgo_base_produtos_v1';
 const STORAGE_CONFERIDOS_KEY = 'dsgo_itens_conferidos_v1';
 const STORAGE_SELECIONADOS_KEY = 'dsgo_itens_selecionados_v1';
+const STORAGE_HISTORICO_KEY = 'dsgo_historico_contagens_v1';
 
-function agregarPorCampo(itens, caminhoCampo) {
-  const contagem = new Map();
+function agregarPorCampo(itens, modo) {
+  const mapa = new Map();
 
   for (const item of itens) {
-    const raw =
-      caminhoCampo === 'avariado'
-        ? item.avariado
-          ? 'Avariado'
-          : 'Sem avaria'
-        : caminhoCampo === 'quantidade'
-          ? Number(item.quantidade) || 0
-          : item.dados?.[caminhoCampo];
+    let chave = 'Não informado';
+    let incremento = 1;
 
-    if (caminhoCampo === 'quantidade') {
-      const chave = item.dados?.Departamento || 'Sem departamento';
-      contagem.set(chave, (contagem.get(chave) || 0) + (Number(raw) || 0));
-      continue;
+    if (modo === 'avariado') {
+      chave = item.avariado ? 'Avariado' : 'Sem avaria';
+      incremento = 1;
+    } else if (modo === 'quantidade_departamento') {
+      chave = String(item.dados?.Departamento ?? '').trim() || 'Sem departamento';
+      incremento = Math.max(0, Number(item.quantidade) || 0);
+    } else if (modo === 'Departamento') {
+      chave = String(item.dados?.Departamento ?? '').trim() || 'Sem departamento';
+      incremento = 1;
+    } else if (modo === 'Família') {
+      chave = String(item.dados?.Família ?? '').trim() || 'Sem família';
+      incremento = 1;
+    } else if (modo === 'c_Marca_Propria') {
+      const val = String(item.dados?.c_Marca_Propria ?? '').trim().toUpperCase();
+      chave = val === 'SIM' ? 'SIM' : val === 'NÃO' || val === 'NAO' ? 'NÃO' : val || 'Não informado';
+      incremento = 1;
     }
 
-    const chave = String(raw ?? '').trim() || 'Não informado';
-    contagem.set(chave, (contagem.get(chave) || 0) + 1);
+    mapa.set(chave, (mapa.get(chave) || 0) + incremento);
   }
 
-  return Array.from(contagem.entries())
+  return Array.from(mapa.entries())
     .map(([label, valor]) => ({ label, valor }))
     .sort((a, b) => b.valor - a.valor);
 }
 
-function BarraProgressoRanking({ titulo, subtitulo, dados, corBarra = '#1565c0' }) {
+function BarraProgressoRanking({ titulo, subtitulo, dados, corBarra = '#1565c0', unidade = '' }) {
   const maxValor = dados[0]?.valor || 1;
 
   return (
     <Card elevation={0} sx={{ borderRadius: 4, border: '1px solid #e0e5eb', height: '100%' }}>
       <CardContent sx={{ p: 3 }}>
-        <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1 }}>
+        <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 0.5 }}>
           <Typography variant="h6" fontWeight={700}>
             {titulo}
           </Typography>
@@ -79,7 +89,7 @@ function BarraProgressoRanking({ titulo, subtitulo, dados, corBarra = '#1565c0' 
 
         {dados.length === 0 ? (
           <Typography variant="body2" color="text.secondary">
-            Sem dados suficientes para exibir o gráfico.
+            Sem dados contados suficientes para exibir este gráfico.
           </Typography>
         ) : (
           <Stack spacing={2}>
@@ -92,7 +102,7 @@ function BarraProgressoRanking({ titulo, subtitulo, dados, corBarra = '#1565c0' 
                       {entry.label}
                     </Typography>
                     <Typography variant="body2" fontWeight={700} color="text.secondary">
-                      {entry.valor}
+                      {entry.valor} {unidade}
                     </Typography>
                   </Stack>
                   <LinearProgress
@@ -121,61 +131,77 @@ function BarraProgressoRanking({ titulo, subtitulo, dados, corBarra = '#1565c0' 
 export function DashboardInventario({ totalRegistrosBase = 0 }) {
   const navigate = useNavigate();
 
-  const [conferencia, setConferencia] = useState({
-    atualizadoEm: null,
-    itens: []
+  const [baseInfo, setBaseInfo] = useState({
+    arquivo: '',
+    totalRegistros: 0
   });
-  const [selecionadosCount, setSelecionadosCount] = useState(0);
+  const [itensSalvos, setItensSalvos] = useState([]);
+  const [cicloAbertoCount, setCicloAbertoCount] = useState(0);
+  const [historico, setHistorico] = useState([]);
 
   useEffect(() => {
     try {
-      const salvoConferido = localStorage.getItem(STORAGE_CONFERIDOS_KEY);
-      if (salvoConferido) {
-        const parsed = JSON.parse(salvoConferido);
-        if (Array.isArray(parsed?.itens)) {
-          setConferencia({
-            atualizadoEm: parsed.atualizadoEm || null,
-            itens: parsed.itens
-          });
+      const baseRaw = localStorage.getItem(STORAGE_BASE_PRODUTOS_KEY);
+      if (baseRaw) {
+        const parsedBase = JSON.parse(baseRaw);
+        setBaseInfo({
+          arquivo: parsedBase?.arquivo || '',
+          totalRegistros: Number(parsedBase?.totalRegistros) || (Array.isArray(parsedBase?.dados) ? parsedBase.dados.length : 0)
+        });
+      }
+
+      const confRaw = localStorage.getItem(STORAGE_CONFERIDOS_KEY);
+      if (confRaw) {
+        const parsedConf = JSON.parse(confRaw);
+        if (Array.isArray(parsedConf?.itens)) {
+          setItensSalvos(parsedConf.itens);
         }
       }
 
-      const salvoSelecionados = localStorage.getItem(STORAGE_SELECIONADOS_KEY);
-      if (salvoSelecionados) {
-        const parsedSel = JSON.parse(salvoSelecionados);
+      const selRaw = localStorage.getItem(STORAGE_SELECIONADOS_KEY);
+      if (selRaw) {
+        const parsedSel = JSON.parse(selRaw);
         if (Array.isArray(parsedSel)) {
-          setSelecionadosCount(parsedSel.length);
+          setCicloAbertoCount(parsedSel.length);
+        }
+      }
+
+      const histRaw = localStorage.getItem(STORAGE_HISTORICO_KEY);
+      if (histRaw) {
+        const parsedHist = JSON.parse(histRaw);
+        if (Array.isArray(parsedHist)) {
+          setHistorico(parsedHist);
         }
       }
     } catch (err) {
-      console.error('Erro ao ler dados do localStorage no dashboard:', err);
+      console.error('Erro ao carregar dados do dashboard no localStorage:', err);
     }
   }, []);
 
   const metricas = useMemo(() => {
-    const itens = conferencia.itens || [];
+    // Apenas produtos efetivamente conferidos/salvos entram na contabilidade de contados
+    const itensContados = itensSalvos.filter((item) => Boolean(item.contado));
+    const totalContados = itensContados.length;
 
-    // Quantidade total de registros/itens contados (linhas conferidas) e soma de unidades
-    const totalContados = itens.length;
-    const somaUnidades = itens.reduce(
-      (acc, item) => acc + (Number(item.quantidade) || 0),
+    const somaUnidades = itensContados.reduce(
+      (acc, item) => acc + Math.max(0, Number(item.quantidade) || 0),
       0
     );
 
-    // Registros marcados como avariados e soma de unidades avariadas
-    const itensAvariados = itens.filter((item) => Boolean(item.avariado));
+    const itensAvariados = itensContados.filter((item) => Boolean(item.avariado));
     const totalAvariados = itensAvariados.length;
     const unidadesAvariadas = itensAvariados.reduce(
-      (acc, item) => acc + (Number(item.quantidade) || 0),
+      (acc, item) => acc + Math.max(0, Number(item.quantidade) || 0),
       0
     );
 
-    // Número de registros: usa base informada via prop, ou senão o maior entre selecionados/contados
     const numeroRegistros = Math.max(
       Number(totalRegistrosBase) || 0,
-      selecionadosCount,
+      Number(baseInfo.totalRegistros) || 0,
       totalContados
     );
+
+    const pendentesContagem = Math.max(0, numeroRegistros - totalContados);
 
     const taxaAvaria =
       totalContados > 0 ? ((totalAvariados / totalContados) * 100).toFixed(1) : '0.0';
@@ -185,22 +211,26 @@ export function DashboardInventario({ totalRegistrosBase = 0 }) {
         ? Math.min(100, Math.round((totalContados / numeroRegistros) * 100))
         : 0;
 
+    const totalRecontagens = historico.filter((h) => h.tipoAcao === 'Recontagem').length;
+
     return {
       numeroRegistros,
       totalContados,
+      pendentesContagem,
       somaUnidades,
       totalAvariados,
       unidadesAvariadas,
       taxaAvaria,
       coberturaContagem,
-      porDepartamento: agregarPorCampo(itens, 'Departamento'),
-      porFamilia: agregarPorCampo(itens, 'Família'),
-      porMarcaPropria: agregarPorCampo(itens, 'c_Marca_Propria'),
-      unidadesPorDepartamento: agregarPorCampo(itens, 'quantidade'),
-      statusAvaria: agregarPorCampo(itens, 'avariado'),
+      totalRecontagens,
+      porDepartamento: agregarPorCampo(itensContados, 'Departamento'),
+      unidadesPorDepartamento: agregarPorCampo(itensContados, 'quantidade_departamento'),
+      porFamilia: agregarPorCampo(itensContados, 'Família'),
+      porMarcaPropria: agregarPorCampo(itensContados, 'c_Marca_Propria'),
+      statusAvaria: agregarPorCampo(itensContados, 'avariado'),
       listaAvariados: itensAvariados
     };
-  }, [conferencia, totalRegistrosBase, selecionadosCount]);
+  }, [itensSalvos, totalRegistrosBase, baseInfo.totalRegistros, historico]);
 
   return (
     <Box sx={{ minHeight: '100vh', bgcolor: '#f4f6f9', py: 5 }}>
@@ -222,18 +252,21 @@ export function DashboardInventario({ totalRegistrosBase = 0 }) {
                 Dashboard de Inventário
               </Typography>
               <Typography color="text.secondary">
-                Acompanhamento de registros, contagem e avarias em tempo real
+                {baseInfo.arquivo
+                  ? `Base: ${baseInfo.arquivo} • Apenas itens contados e salvos entram na contagem`
+                  : 'Acompanhamento de registros, itens contados, avarias e recontagens'}
               </Typography>
             </Box>
           </Stack>
 
-          <Stack direction="row" spacing={1.5}>
+          <Stack direction="row" spacing={1.5} flexWrap="wrap">
             <Button
               variant="outlined"
+              startIcon={<PlaylistAddCheck />}
               onClick={() => navigate('/inventario')}
               sx={{ textTransform: 'none', fontWeight: 600 }}
             >
-              Ler Planilha
+              Selecionar Ciclo
             </Button>
             <Button
               variant="contained"
@@ -241,15 +274,24 @@ export function DashboardInventario({ totalRegistrosBase = 0 }) {
               onClick={() => navigate('/conferencia-itens')}
               sx={{ textTransform: 'none', fontWeight: 600 }}
             >
-              Conferir Itens
+              Conferir / Recontar
             </Button>
           </Stack>
         </Stack>
 
+        {cicloAbertoCount > 0 && (
+          <Alert severity="warning" sx={{ mb: 3, borderRadius: 3 }}>
+            Existem <strong>{cicloAbertoCount}</strong> produto(s) no ciclo atual ainda não salvos.
+            Eles só entram na contabilidade de <strong>Itens Contados</strong> após salvar na tela de
+            conferência.
+          </Alert>
+        )}
+
         {metricas.totalContados === 0 && (
           <Alert severity="info" sx={{ mb: 4, borderRadius: 3 }}>
-            Ainda não há itens conferidos salvos. Selecione itens na leitura do Excel, preencha
-            quantidade e avaria na conferência e clique em <strong>Salvar conferência</strong>.
+            Nenhum produto foi contado e salvo ainda. Vá a <strong>Selecionar Ciclo</strong>,
+            escolha os produtos deste ciclo, informe a quantidade e a avaria e clique em{' '}
+            <strong>Salvar contagem</strong>.
           </Alert>
         )}
 
@@ -268,7 +310,7 @@ export function DashboardInventario({ totalRegistrosBase = 0 }) {
                   {metricas.numeroRegistros}
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
-                  Base de registros acompanhados no fluxo
+                  Pendentes para próximos ciclos: <strong>{metricas.pendentesContagem}</strong>
                 </Typography>
               </CardContent>
             </Card>
@@ -279,7 +321,7 @@ export function DashboardInventario({ totalRegistrosBase = 0 }) {
               <CardContent sx={{ p: 3 }}>
                 <Stack direction="row" justifyContent="space-between" alignItems="center">
                   <Typography color="text.secondary" fontWeight={600}>
-                    Registros Contados
+                    Itens Contados
                   </Typography>
                   <FactCheck color="success" />
                 </Stack>
@@ -287,7 +329,7 @@ export function DashboardInventario({ totalRegistrosBase = 0 }) {
                   {metricas.totalContados}
                 </Typography>
                 <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-                  Soma das quantidades informadas: <strong>{metricas.somaUnidades} un.</strong>
+                  Total de unidades apuradas: <strong>{metricas.somaUnidades} un.</strong>
                 </Typography>
                 <LinearProgress
                   variant="determinate"
@@ -327,119 +369,122 @@ export function DashboardInventario({ totalRegistrosBase = 0 }) {
           </Grid>
         </Grid>
 
-        {/* Sugestão de Novos Cartões */}
+        {/* Novos Cartões Sugeridos */}
         <Typography variant="h6" fontWeight={700} sx={{ mb: 2 }}>
-          Cartões Sugeridos para o Operacional
+          Novos Cartões Sugeridos
         </Typography>
         <Grid container spacing={3} sx={{ mb: 4 }}>
           <Grid item xs={12} sm={6} md={3}>
-            <Card elevation={0} sx={{ borderRadius: 3, border: '1px solid #e0e5eb' }}>
+            <Card elevation={0} sx={{ borderRadius: 3, border: '1px solid #e0e5eb', height: '100%' }}>
               <CardContent>
                 <Typography variant="caption" color="text.secondary" fontWeight={700}>
-                  SUGESTÃO 1 • VOLUME
+                  PENDENTES DE CICLO
                 </Typography>
                 <Typography variant="h5" fontWeight={700} sx={{ mt: 0.5 }}>
-                  {metricas.somaUnidades}
+                  {metricas.pendentesContagem}
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
-                  Total de unidades físicas contadas (soma do campo Quantidade)
+                  Produtos ainda sem contagem para os próximos ciclos
                 </Typography>
               </CardContent>
             </Card>
           </Grid>
 
           <Grid item xs={12} sm={6} md={3}>
-            <Card elevation={0} sx={{ borderRadius: 3, border: '1px solid #e0e5eb' }}>
+            <Card elevation={0} sx={{ borderRadius: 3, border: '1px solid #e0e5eb', height: '100%' }}>
               <CardContent>
                 <Typography variant="caption" color="text.secondary" fontWeight={700}>
-                  SUGESTÃO 2 • QUALIDADE
+                  RECONTAGENS REALIZADAS
                 </Typography>
                 <Typography variant="h5" fontWeight={700} sx={{ mt: 0.5 }}>
-                  {metricas.taxaAvaria}%
+                  {metricas.totalRecontagens}
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
-                  Taxa de avaria sobre o total de itens conferidos
+                  Ações de recontagem registadas no histórico
                 </Typography>
               </CardContent>
             </Card>
           </Grid>
 
           <Grid item xs={12} sm={6} md={3}>
-            <Card elevation={0} sx={{ borderRadius: 3, border: '1px solid #e0e5eb' }}>
+            <Card elevation={0} sx={{ borderRadius: 3, border: '1px solid #e0e5eb', height: '100%' }}>
               <CardContent>
                 <Typography variant="caption" color="text.secondary" fontWeight={700}>
-                  SUGESTÃO 3 • MARCA PRÓPRIA
+                  MARCA PRÓPRIA (CONTADOS)
                 </Typography>
                 <Typography variant="h5" fontWeight={700} sx={{ mt: 0.5 }}>
-                  {metricas.porMarcaPropria.find((m) => m.label.toUpperCase() === 'SIM')?.valor ?? 0}
+                  {metricas.porMarcaPropria.find((m) => m.label === 'SIM')?.valor ?? 0}
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
-                  Itens conferidos com <code>c_Marca_Propria = SIM</code>
+                  Itens conferidos com marca própria = SIM
                 </Typography>
               </CardContent>
             </Card>
           </Grid>
 
           <Grid item xs={12} sm={6} md={3}>
-            <Card elevation={0} sx={{ borderRadius: 3, border: '1px solid #e0e5eb' }}>
+            <Card elevation={0} sx={{ borderRadius: 3, border: '1px solid #e0e5eb', height: '100%' }}>
               <CardContent>
                 <Typography variant="caption" color="text.secondary" fontWeight={700}>
-                  SUGESTÃO 4 • COBERTURA
+                  COBERTURA DO INVENTÁRIO
                 </Typography>
                 <Typography variant="h5" fontWeight={700} sx={{ mt: 0.5 }}>
                   {metricas.coberturaContagem}%
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
-                  Percentual de registros contados em relação à base
+                  Percentual da base já contado e salvo
                 </Typography>
               </CardContent>
             </Card>
           </Grid>
         </Grid>
 
-        {/* Sugestão de Gráficos */}
+        {/* Gráficos Sugeridos */}
         <Typography variant="h6" fontWeight={700} sx={{ mb: 2 }}>
-          Gráficos Sugeridos com Base na Planilha
+          Gráficos Sugeridos
         </Typography>
         <Grid container spacing={3} sx={{ mb: 4 }}>
           <Grid item xs={12} md={6}>
             <BarraProgressoRanking
-              titulo="Itens Conferidos por Departamento"
-              subtitulo="Ajuda a identificar quais departamentos têm maior volume de contagem"
+              titulo="Itens Contados por Departamento"
+              subtitulo="Quantidade de produtos distintos contados por Departamento"
               dados={metricas.porDepartamento}
               corBarra="#1565c0"
+              unidade="itens"
             />
           </Grid>
 
           <Grid item xs={12} md={6}>
             <BarraProgressoRanking
               titulo="Unidades Contadas por Departamento"
-              subtitulo="Soma do campo Quantidade agrupada por Departamento"
+              subtitulo="Soma da quantidade física apurada por Departamento"
               dados={metricas.unidadesPorDepartamento}
               corBarra="#2e7d32"
+              unidade="un."
             />
           </Grid>
 
           <Grid item xs={12} md={6}>
             <BarraProgressoRanking
-              titulo="Contagem por Família de Produto"
-              subtitulo="Mostra concentração de itens por Família"
+              titulo="Itens Contados por Família"
+              subtitulo="Concentração dos itens conferidos por Família de produto"
               dados={metricas.porFamilia}
               corBarra="#6a1b9a"
+              unidade="itens"
             />
           </Grid>
 
           <Grid item xs={12} md={6}>
             <Card elevation={0} sx={{ borderRadius: 4, border: '1px solid #e0e5eb', height: '100%' }}>
               <CardContent sx={{ p: 3 }}>
-                <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}>
+                <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 0.5 }}>
                   <Typography variant="h6" fontWeight={700}>
                     Avariados vs. Sem Avaria
                   </Typography>
                   <PieChart color="error" />
                 </Stack>
                 <Typography variant="body2" color="text.secondary" sx={{ mb: 2.5 }}>
-                  Distribuição rápida dos itens conferidos conforme o status de avaria
+                  Proporção entre itens contados avariados e sem avaria
                 </Typography>
 
                 <Stack spacing={2}>
@@ -474,38 +519,93 @@ export function DashboardInventario({ totalRegistrosBase = 0 }) {
           </Grid>
         </Grid>
 
-        {/* Lista rápida de itens avariados */}
-        {metricas.listaAvariados.length > 0 && (
-          <Card elevation={0} sx={{ borderRadius: 4, border: '1px solid #e0e5eb' }}>
-            <CardContent sx={{ p: 3 }}>
-              <Typography variant="h6" fontWeight={700} sx={{ mb: 2 }}>
-                Itens Marcados como Avariados ({metricas.listaAvariados.length})
-              </Typography>
-              <TableContainer component={Paper} elevation={0}>
-                <Table size="small">
-                  <TableHead>
-                    <TableRow>
-                      <TableCell sx={{ fontWeight: 700 }}>SKU</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>Descrição</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>Departamento</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>Quantidade</TableCell>
-                    </TableRow>
-                  </TableHead>
-                  <TableBody>
-                    {metricas.listaAvariados.map((item) => (
-                      <TableRow key={item.id}>
-                        <TableCell>{item.dados?.c_SKU || item.id}</TableCell>
-                        <TableCell>{item.dados?.Descricao_Produto_M || '-'}</TableCell>
-                        <TableCell>{item.dados?.Departamento || '-'}</TableCell>
-                        <TableCell>{item.quantidade}</TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </TableContainer>
-            </CardContent>
-          </Card>
-        )}
+        {/* Avariados e Últimas Ações do Histórico */}
+        <Grid container spacing={3}>
+          {metricas.listaAvariados.length > 0 && (
+            <Grid item xs={12} lg={6}>
+              <Card elevation={0} sx={{ borderRadius: 4, border: '1px solid #e0e5eb' }}>
+                <CardContent sx={{ p: 3 }}>
+                  <Typography variant="h6" fontWeight={700} sx={{ mb: 2 }}>
+                    Produtos Contados Avariados ({metricas.listaAvariados.length})
+                  </Typography>
+                  <TableContainer component={Paper} elevation={0} sx={{ maxHeight: 340 }}>
+                    <Table size="small" stickyHeader>
+                      <TableHead>
+                        <TableRow>
+                          <TableCell sx={{ fontWeight: 700 }}>SKU</TableCell>
+                          <TableCell sx={{ fontWeight: 700 }}>Descrição</TableCell>
+                          <TableCell sx={{ fontWeight: 700 }}>Departamento</TableCell>
+                          <TableCell sx={{ fontWeight: 700 }}>Qtd.</TableCell>
+                        </TableRow>
+                      </TableHead>
+                      <TableBody>
+                        {metricas.listaAvariados.map((item) => (
+                          <TableRow key={item.id}>
+                            <TableCell>{item.dados?.c_SKU || item.id}</TableCell>
+                            <TableCell>{item.dados?.Descricao_Produto_M || '-'}</TableCell>
+                            <TableCell>{item.dados?.Departamento || '-'}</TableCell>
+                            <TableCell>{item.quantidade}</TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </TableContainer>
+                </CardContent>
+              </Card>
+            </Grid>
+          )}
+
+          <Grid item xs={12} lg={metricas.listaAvariados.length > 0 ? 6 : 12}>
+            <Card elevation={0} sx={{ borderRadius: 4, border: '1px solid #e0e5eb' }}>
+              <CardContent sx={{ p: 3 }}>
+                <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1.5 }}>
+                  <History color="primary" />
+                  <Typography variant="h6" fontWeight={700}>
+                    Últimas Ações no Histórico ({historico.length})
+                  </Typography>
+                </Stack>
+                <Divider sx={{ mb: 2 }} />
+                {historico.length === 0 ? (
+                  <Typography variant="body2" color="text.secondary">
+                    Nenhuma contagem ou recontagem registada ainda.
+                  </Typography>
+                ) : (
+                  <TableContainer component={Paper} elevation={0} sx={{ maxHeight: 340 }}>
+                    <Table size="small" stickyHeader>
+                      <TableHead>
+                        <TableRow>
+                          <TableCell sx={{ fontWeight: 700 }}>Data</TableCell>
+                          <TableCell sx={{ fontWeight: 700 }}>Ação</TableCell>
+                          <TableCell sx={{ fontWeight: 700 }}>SKU</TableCell>
+                          <TableCell sx={{ fontWeight: 700 }}>Qtd.</TableCell>
+                          <TableCell sx={{ fontWeight: 700 }}>Avariado</TableCell>
+                        </TableRow>
+                      </TableHead>
+                      <TableBody>
+                        {historico.slice(0, 10).map((h) => (
+                          <TableRow key={h.historicoId}>
+                            <TableCell sx={{ whiteSpace: 'nowrap' }}>{h.dataFormatada}</TableCell>
+                            <TableCell>
+                              <Chip
+                                size="small"
+                                color={h.tipoAcao === 'Recontagem' ? 'warning' : 'primary'}
+                                variant="outlined"
+                                label={h.tipoAcao}
+                              />
+                            </TableCell>
+                            <TableCell>{h.sku}</TableCell>
+                            <TableCell>{h.quantidade}</TableCell>
+                            <TableCell>{h.avariado ? 'Sim' : 'Não'}</TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </TableContainer>
+                )}
+              </CardContent>
+            </Card>
+          </Grid>
+        </Grid>
       </Container>
     </Box>
   );
