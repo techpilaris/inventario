@@ -30,11 +30,14 @@ import {
   ArrowForward,
   Replay
 } from '@mui/icons-material';
-
-export const STORAGE_BASE_PRODUTOS_KEY = 'dsgo_base_produtos_v1';
-export const STORAGE_SELECIONADOS_KEY = 'dsgo_itens_selecionados_v1';
-export const STORAGE_CONFERIDOS_KEY = 'dsgo_itens_conferidos_v1';
-export const STORAGE_HISTORICO_KEY = 'dsgo_historico_contagens_v1';
+import {
+  carregarBaseItens,
+  salvarBaseItens,
+  lerLocalStorageSeguro,
+  salvarLocalStorageSeguro,
+  STORAGE_CICLO_ATUAL_KEY,
+  STORAGE_CONFERIDOS_KEY
+} from '../storage/inventarioStorage';
 
 function formatarValorCelula(valor) {
   if (valor === null || valor === undefined) return '';
@@ -47,11 +50,25 @@ function formatarValorCelula(valor) {
   return String(valor);
 }
 
-function construirChaveProduto(campos, rowId) {
-  const sku = String(campos?.c_SKU ?? '').trim();
-  const ean = String(campos?.EAN ?? '').trim();
-  if (sku) return `SKU:${sku}`;
-  if (ean) return `EAN:${ean}`;
+function pegarPrimeiroCampo(campos, chaves) {
+  for (const chave of chaves) {
+    const val = campos?.[chave];
+    if (val !== undefined && val !== null && String(val).trim() !== '') {
+      return String(val).trim();
+    }
+  }
+  return '';
+}
+
+function construirChaveItem(campos, rowId) {
+  const codigo = pegarPrimeiroCampo(campos, [
+    'codigo', 'código', 'cod', 'sku', 'c_SKU', 'ean', 'EAN', 'isbn', 'ISBN', 'id'
+  ]);
+  if (codigo) return `COD:${codigo}`;
+  const nome = pegarPrimeiroCampo(campos, [
+    'nome', 'descricao', 'descrição', 'Descricao_Produto_M', 'titulo', 'título'
+  ]);
+  if (nome) return `NOM:${nome.slice(0, 40)}#${rowId}`;
   return `ROW:${rowId}`;
 }
 
@@ -62,6 +79,7 @@ export function ExcelViewer() {
   const [colunas, setColunas] = useState([]);
   const [arquivo, setArquivo] = useState('');
   const [erro, setErro] = useState('');
+  const [avisoStorage, setAvisoStorage] = useState('');
   const [busca, setBusca] = useState('');
   const [pagina, setPagina] = useState(0);
   const [linhasPorPagina, setLinhasPorPagina] = useState(50);
@@ -69,33 +87,31 @@ export function ExcelViewer() {
   const [conferidosMap, setConferidosMap] = useState(() => new Map());
 
   useEffect(() => {
-    try {
-      const baseSalva = localStorage.getItem(STORAGE_BASE_PRODUTOS_KEY);
-      if (baseSalva) {
-        const parsedBase = JSON.parse(baseSalva);
-        if (Array.isArray(parsedBase?.dados)) {
-          setDados(parsedBase.dados);
-          setColunas(parsedBase.colunas || []);
-          setArquivo(parsedBase.arquivo || '');
-        }
-      }
+    let ativo = true;
 
-      const confSalvo = localStorage.getItem(STORAGE_CONFERIDOS_KEY);
-      if (confSalvo) {
-        const parsedConf = JSON.parse(confSalvo);
-        if (Array.isArray(parsedConf?.itens)) {
-          const mapa = new Map();
-          parsedConf.itens.forEach((item) => {
-            if (item.contado) {
-              mapa.set(item.chaveProduto, item);
-            }
-          });
-          setConferidosMap(mapa);
-        }
+    carregarBaseItens().then((base) => {
+      if (!ativo) return;
+      if (base.dados.length > 0) {
+        setDados(base.dados);
+        setColunas(base.colunas);
+        setArquivo(base.arquivo);
       }
-    } catch (err) {
-      console.error('Erro ao restaurar base/conferidos:', err);
+    });
+
+    const confSalvo = lerLocalStorageSeguro(STORAGE_CONFERIDOS_KEY, { itens: [] });
+    if (Array.isArray(confSalvo?.itens)) {
+      const mapa = new Map();
+      confSalvo.itens.forEach((item) => {
+        if (item.contado) {
+          mapa.set(item.chaveItem, item);
+        }
+      });
+      setConferidosMap(mapa);
     }
+
+    return () => {
+      ativo = false;
+    };
   }, []);
 
   function lerExcel(event) {
@@ -104,17 +120,18 @@ export function ExcelViewer() {
 
     setArquivo(file.name);
     setErro('');
+    setAvisoStorage('');
     setBusca('');
     setPagina(0);
     setSelecionadosIds(new Set());
 
     const reader = new FileReader();
 
-    reader.onload = (e) => {
+    reader.onload = async (e) => {
       try {
         const buffer = e.target?.result;
         if (!buffer) {
-          setErro('Não foi possível ler o conteúdo do ficheiro.');
+          setErro('Não foi possível ler o conteúdo do arquivo.');
           return;
         }
 
@@ -125,7 +142,7 @@ export function ExcelViewer() {
 
         const nomePlanilha = workbook.SheetNames?.[0];
         if (!nomePlanilha) {
-          setErro('Nenhuma planilha encontrada no ficheiro.');
+          setErro('Nenhuma planilha encontrada no arquivo.');
           setDados([]);
           setColunas([]);
           return;
@@ -167,10 +184,10 @@ export function ExcelViewer() {
             campos[nomeColuna] = formatarValorCelula(linha[colIdx]);
           }
 
-          const chaveProduto = construirChaveProduto(campos, i);
+          const chaveItem = construirChaveItem(campos, i);
           registros.push({
             __rowId: i,
-            __chaveProduto: chaveProduto,
+            __chaveItem: chaveItem,
             ...campos
           });
         }
@@ -178,18 +195,16 @@ export function ExcelViewer() {
         setColunas(cabecalho);
         setDados(registros);
 
-        try {
-          localStorage.setItem(
-            STORAGE_BASE_PRODUTOS_KEY,
-            JSON.stringify({
-              arquivo: file.name,
-              colunas: cabecalho,
-              dados: registros,
-              totalRegistros: registros.length
-            })
+        const resStorage = await salvarBaseItens({
+          arquivo: file.name,
+          colunas: cabecalho,
+          dados: registros
+        });
+
+        if (!resStorage.ok) {
+          setAvisoStorage(
+            'Base carregada apenas em memória (se recarregar a página, importe o arquivo novamente).'
           );
-        } catch (storageErr) {
-          console.warn('Base grande para localStorage; mantendo em memória:', storageErr);
         }
 
         if (registros.length === 0) {
@@ -197,7 +212,7 @@ export function ExcelViewer() {
         }
       } catch (error) {
         console.error(error);
-        setErro('Não foi possível ler o ficheiro Excel ou a memória excedeu o limite.');
+        setErro('Não foi possível ler o arquivo Excel ou a memória excedeu o limite.');
         setDados([]);
         setColunas([]);
       } finally {
@@ -206,7 +221,7 @@ export function ExcelViewer() {
     };
 
     reader.onerror = () => {
-      setErro('Erro ao abrir o ficheiro no navegador.');
+      setErro('Erro ao abrir o arquivo no navegador.');
     };
 
     reader.readAsArrayBuffer(file);
@@ -239,11 +254,8 @@ export function ExcelViewer() {
   function toggleItem(rowId) {
     setSelecionadosIds((prev) => {
       const proximo = new Set(prev);
-      if (proximo.has(rowId)) {
-        proximo.delete(rowId);
-      } else {
-        proximo.add(rowId);
-      }
+      if (proximo.has(rowId)) proximo.delete(rowId);
+      else proximo.add(rowId);
       return proximo;
     });
   }
@@ -260,64 +272,51 @@ export function ExcelViewer() {
     });
   }
 
-  function selecionarTodosRegistros() {
-    setSelecionadosIds(new Set(dados.map((item) => item.__rowId)));
-  }
-
-  function selecionarApenasNaoContados() {
+  function selecionarNaoContados() {
     const ids = dados
-      .filter((item) => !conferidosMap.has(item.__chaveProduto))
+      .filter((item) => !conferidosMap.has(item.__chaveItem))
       .map((item) => item.__rowId);
     setSelecionadosIds(new Set(ids));
   }
 
-  function limparSelecao() {
-    setSelecionadosIds(new Set());
+  function selecionarTodos() {
+    setSelecionadosIds(new Set(dados.map((item) => item.__rowId)));
   }
 
-  // Todo produto enviado para o ciclo inicia com quantidade = 0 (não entra na contagem até ser conferido/salvo)
-  function iniciarCicloConferencia(modoRecontagem = false) {
-    const itensParaCiclo = dados
+  function iniciarCiclo(forcarRecontagem = false) {
+    const itensCiclo = dados
       .filter((item) => selecionadosIds.has(item.__rowId))
-      .map(({ __rowId, __chaveProduto, ...campos }) => {
-        const registroAnterior = conferidosMap.get(__chaveProduto);
-        const jaContadoAntes = Boolean(registroAnterior?.contado);
-        const isRecontagem = modoRecontagem || jaContadoAntes;
+      .map(({ __rowId, __chaveItem, ...campos }) => {
+        const anterior = conferidosMap.get(__chaveItem);
+        const jaContado = Boolean(anterior?.contado);
+        const tipoAcao = forcarRecontagem || jaContado ? 'Recontagem' : 'Contagem inicial';
 
         return {
-          id: __chaveProduto,
-          chaveProduto: __chaveProduto,
+          id: __chaveItem,
+          chaveItem: __chaveItem,
           rowId: __rowId,
           dados: campos,
-          quantidade: 0, // Inicializado em 0 para receber o valor da contagem/recontagem
+          quantidade: 0,
           avariado: false,
-          contado: false, // Só passa a contar quando salvo na conferência
-          tipoAcao: isRecontagem ? 'Recontagem' : 'Contagem inicial',
-          contagemAnterior: jaContadoAntes
+          contado: false,
+          tipoAcao,
+          contagemAnterior: jaContado
             ? {
-                quantidade: registroAnterior.quantidade,
-                avariado: registroAnterior.avariado,
-                atualizadoEm: registroAnterior.atualizadoEm
+                quantidade: anterior.quantidade,
+                avariado: anterior.avariado,
+                atualizadoEm: anterior.atualizadoEm
               }
             : null
         };
       });
 
-    if (itensParaCiclo.length === 0) return;
+    if (itensCiclo.length === 0) return;
 
-    try {
-      localStorage.setItem(
-        STORAGE_SELECIONADOS_KEY,
-        JSON.stringify(itensParaCiclo)
-      );
-    } catch (err) {
-      console.error('Erro ao salvar ciclo no localStorage:', err);
-    }
+    salvarLocalStorageSeguro(STORAGE_CICLO_ATUAL_KEY, itensCiclo);
 
     navigate('/conferencia-itens', {
       state: {
-        itensSelecionados: itensParaCiclo,
-        colunas,
+        itensSelecionados: itensCiclo,
         totalBase: dados.length
       }
     });
@@ -335,7 +334,7 @@ export function ExcelViewer() {
               Inventário — Seleção de Ciclo
             </Typography>
             <Typography color="text.secondary">
-              Selecione os produtos deste ciclo (quantidade inicial = 0). Itens não enviados ficam pendentes para o próximo ciclo.
+              Selecione os itens deste ciclo (iniciam em 0). Itens não enviados ficam pendentes para o próximo ciclo.
             </Typography>
           </Box>
         </Stack>
@@ -350,10 +349,10 @@ export function ExcelViewer() {
             >
               <Box>
                 <Typography variant="h6" fontWeight={600}>
-                  Importar planilha de produtos
+                  Importar planilha de itens
                 </Typography>
                 <Typography color="text.secondary">
-                  Selecione um arquivo .xls ou .xlsx (ex.: Cadastro.xlsx)
+                  Selecione um arquivo .xls ou .xlsx
                 </Typography>
               </Box>
 
@@ -370,13 +369,19 @@ export function ExcelViewer() {
 
             {arquivo && (
               <Alert severity="success" sx={{ mt: 3, borderRadius: 2 }} icon={<Description />}>
-                Arquivo carregado: <strong>{arquivo}</strong> ({dados.length} produtos na base •{' '}
+                Arquivo carregado: <strong>{arquivo}</strong> ({dados.length} itens na base •{' '}
                 <strong>{conferidosMap.size}</strong> já contados)
               </Alert>
             )}
 
+            {avisoStorage && (
+              <Alert severity="warning" sx={{ mt: 2, borderRadius: 2 }}>
+                {avisoStorage}
+              </Alert>
+            )}
+
             {erro && (
-              <Alert severity="error" sx={{ mt: 3 }}>
+              <Alert severity="error" sx={{ mt: 2, borderRadius: 2 }}>
                 {erro}
               </Alert>
             )}
@@ -397,7 +402,7 @@ export function ExcelViewer() {
             >
               <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap">
                 <Typography variant="h6" fontWeight={600}>
-                  Produtos da base
+                  Itens da base
                 </Typography>
                 <Chip label={`${selecionadosIds.size} selecionados`} color="secondary" />
                 <Chip label={`${conferidosMap.size} já contados`} color="success" variant="outlined" />
@@ -408,7 +413,6 @@ export function ExcelViewer() {
                 <TextField
                   size="small"
                   label="Pesquisar / Filtrar"
-                  variant="outlined"
                   value={busca}
                   onChange={(e) => {
                     setBusca(e.target.value);
@@ -416,25 +420,20 @@ export function ExcelViewer() {
                   }}
                 />
 
-                <Button
-                  variant="outlined"
-                  size="small"
-                  startIcon={<PlaylistAddCheck />}
-                  onClick={toggleSelecionarFiltrados}
-                >
+                <Button variant="outlined" size="small" startIcon={<PlaylistAddCheck />} onClick={toggleSelecionarFiltrados}>
                   {todosFiltradosSelecionados ? 'Desmarcar filtrados' : 'Selecionar filtrados'}
                 </Button>
 
-                <Button variant="outlined" size="small" onClick={selecionarApenasNaoContados}>
+                <Button variant="outlined" size="small" onClick={selecionarNaoContados}>
                   Selecionar não contados
                 </Button>
 
-                <Button variant="outlined" size="small" onClick={selecionarTodosRegistros}>
+                <Button variant="outlined" size="small" onClick={selecionarTodos}>
                   Selecionar todos ({dados.length})
                 </Button>
 
                 {selecionadosIds.size > 0 && (
-                  <Button variant="text" size="small" color="inherit" onClick={limparSelecao}>
+                  <Button variant="text" size="small" color="inherit" onClick={() => setSelecionadosIds(new Set())}>
                     Limpar
                   </Button>
                 )}
@@ -444,7 +443,7 @@ export function ExcelViewer() {
                   color="warning"
                   startIcon={<Replay />}
                   disabled={selecionadosIds.size === 0}
-                  onClick={() => iniciarCicloConferencia(true)}
+                  onClick={() => iniciarCiclo(true)}
                   sx={{ textTransform: 'none', fontWeight: 600 }}
                 >
                   Recontar ({selecionadosIds.size})
@@ -455,7 +454,7 @@ export function ExcelViewer() {
                   color="success"
                   endIcon={<ArrowForward />}
                   disabled={selecionadosIds.size === 0}
-                  onClick={() => iniciarCicloConferencia(false)}
+                  onClick={() => iniciarCiclo(false)}
                   sx={{ textTransform: 'none', fontWeight: 600 }}
                 >
                   Iniciar contagem ({selecionadosIds.size})
@@ -476,17 +475,12 @@ export function ExcelViewer() {
                       />
                     </TableCell>
                     <TableCell sx={{ bgcolor: '#1565c0', color: 'white', fontWeight: 700 }}>
-                      Status Contagem
+                      Status
                     </TableCell>
                     {colunas.map((coluna, index) => (
                       <TableCell
                         key={index}
-                        sx={{
-                          bgcolor: '#1565c0',
-                          color: 'white',
-                          fontWeight: 700,
-                          whiteSpace: 'nowrap'
-                        }}
+                        sx={{ bgcolor: '#1565c0', color: 'white', fontWeight: 700, whiteSpace: 'nowrap' }}
                       >
                         {coluna}
                       </TableCell>
@@ -497,7 +491,7 @@ export function ExcelViewer() {
                 <TableBody>
                   {dadosPaginados.map((registro) => {
                     const estaSelecionado = selecionadosIds.has(registro.__rowId);
-                    const itemContado = conferidosMap.get(registro.__chaveProduto);
+                    const itemContado = conferidosMap.get(registro.__chaveItem);
                     const jaContado = Boolean(itemContado?.contado);
 
                     return (
@@ -506,12 +500,7 @@ export function ExcelViewer() {
                         hover
                         selected={estaSelecionado}
                         onClick={() => toggleItem(registro.__rowId)}
-                        sx={{
-                          cursor: 'pointer',
-                          '&:nth-of-type(even):not(.Mui-selected)': {
-                            bgcolor: '#f5f8fc'
-                          }
-                        }}
+                        sx={{ cursor: 'pointer' }}
                       >
                         <TableCell padding="checkbox">
                           <Checkbox
@@ -522,23 +511,13 @@ export function ExcelViewer() {
                         </TableCell>
                         <TableCell sx={{ whiteSpace: 'nowrap' }}>
                           {jaContado ? (
-                            <Chip
-                              size="small"
-                              color="success"
-                              label={`Contado (${itemContado.quantidade} un.)`}
-                            />
+                            <Chip size="small" color="success" label={`Contado (${itemContado.quantidade})`} />
                           ) : (
                             <Chip size="small" variant="outlined" label="Não contado (0)" />
                           )}
                         </TableCell>
                         {colunas.map((coluna, colIndex) => (
-                          <TableCell
-                            key={colIndex}
-                            sx={{
-                              whiteSpace: 'nowrap',
-                              borderBottom: '1px solid #e8edf3'
-                            }}
-                          >
+                          <TableCell key={colIndex} sx={{ whiteSpace: 'nowrap', borderBottom: '1px solid #e8edf3' }}>
                             {registro[coluna]}
                           </TableCell>
                         ))}
